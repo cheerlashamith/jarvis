@@ -1,0 +1,8 @@
+{
+  "name": "JARVIS for CloudCRM",
+  "description": "JARVIS (Just-in-time AI for Resolution, Visibility, and Intelligent Support) is an AI-powered internal support intelligence system designed to augment CloudCRM’s customer support operations.",
+  "requestFramePermissions": [
+    "camera",
+    "microphone"
+  ]
+}
