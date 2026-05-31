@@ -4,8 +4,8 @@ import Layout from './components/Layout';
 import CustomerPortal from './components/CustomerPortal';
 import AgentPortal from './components/AgentPortal';
 import ChatInterface from './components/ChatInterface';
-import { TicketData, AppState, Category, Priority } from './types';
-import { analyzeTicketLive, generalAssistantChat } from './services/gemini';
+import { TicketData, AppState, Category, Priority, TicketStatus } from './types';
+import { analyzeTicketLive, generalAssistantChatStream } from './services/gemini';
 import { storage } from './services/storage';
 import { 
   Sparkles, 
@@ -115,17 +115,33 @@ const App: React.FC = () => {
   }, [chatbotMessages, isChatbotTyping]);
 
   const handleChatbotSend = async () => {
-    if (!chatbotInput.trim()) return;
-    const userMsg = { role: 'user', text: chatbotInput };
+    if (!chatbotInput.trim() || isChatbotTyping) return;
+    
+    const userText = chatbotInput;
+    const userMsg = { role: 'user', text: userText };
+    
     setChatbotMessages(prev => [...prev, userMsg]);
     setChatbotInput('');
     setIsChatbotTyping(true);
 
+    // Add placeholder for AI response
+    setChatbotMessages(prev => [...prev, { role: 'model', text: '...' }]);
+
     try {
-      const response = await generalAssistantChat(chatbotMessages, chatbotInput);
-      setChatbotMessages(prev => [...prev, { role: 'model', text: response || 'JARVIS: Connection unstable.' }]);
+      await generalAssistantChatStream(chatbotMessages, userText, (streamedText) => {
+         setChatbotMessages(prev => {
+            const newHistory = [...prev];
+            // Update the last message (the placeholder) with current stream content
+            newHistory[newHistory.length - 1] = { role: 'model', text: streamedText };
+            return newHistory;
+         });
+      });
     } catch (e) {
-      setChatbotMessages(prev => [...prev, { role: 'model', text: 'JARVIS: Offline triage active.' }]);
+      setChatbotMessages(prev => {
+         const newHistory = [...prev];
+         newHistory[newHistory.length - 1] = { role: 'model', text: 'JARVIS: Offline triage active.' };
+         return newHistory;
+      });
     } finally {
       setIsChatbotTyping(false);
     }
@@ -198,6 +214,30 @@ const App: React.FC = () => {
     });
   };
 
+  const updateTicketStatus = (ticketId: string, status: TicketStatus) => {
+    const now = new Date();
+    setState(prev => {
+      const updatedTickets = prev.tickets.map(t => {
+        if (t.id === ticketId) {
+          const systemMsg = {
+            id: `msg-system-${Date.now()}-${Math.random()}`,
+            sender: 'System' as const,
+            text: `Ticket status changed to ${status}`,
+            timestamp: now
+          };
+          return {
+            ...t,
+            status,
+            updatedAt: now,
+            messages: [...t.messages, systemMsg]
+          };
+        }
+        return t;
+      });
+      return { ...prev, tickets: updatedTickets };
+    });
+  };
+
   const handleOpenTicket = (id: string) => {
     setState(prev => ({ ...prev, selectedTicketId: id }));
     setView('Chat');
@@ -248,12 +288,27 @@ const App: React.FC = () => {
                     <div className={`max-w-[85%] px-4 py-3 rounded-2xl text-sm font-medium ${msg.role === 'user' ? 'bg-[#3B82F6] text-white rounded-tr-none' : 'bg-white border border-slate-200 text-slate-800 rounded-tl-none shadow-sm'}`}>{msg.text}</div>
                   </div>
                 ))}
-                {isChatbotTyping && <div className="p-4 bg-white border border-slate-100 rounded-2xl w-20 text-center animate-pulse text-[9px] font-black uppercase tracking-widest">Thinking...</div>}
+                {isChatbotTyping && chatbotMessages.length > 0 && chatbotMessages[chatbotMessages.length-1].role === 'user' && (
+                  <div className="p-4 bg-white border border-slate-100 rounded-2xl w-20 text-center animate-pulse text-[9px] font-black uppercase tracking-widest">Thinking...</div>
+                )}
               </div>
               <div className="p-4 bg-white border-t border-slate-100">
                 <div className="relative">
-                  <input value={chatbotInput} onChange={(e) => setChatbotInput(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && handleChatbotSend()} placeholder="Consult JARVIS..." className="w-full pl-5 pr-14 py-4 bg-slate-50 border border-slate-100 rounded-2xl outline-none focus:bg-white transition-all text-sm font-medium" />
-                  <button onClick={handleChatbotSend} className="absolute right-2 top-1/2 -translate-y-1/2 w-10 h-10 bg-[#0E1C3B] text-white rounded-xl flex items-center justify-center"><Send size={18} className="text-[#3B82F6]" /></button>
+                  <input 
+                    value={chatbotInput} 
+                    onChange={(e) => setChatbotInput(e.target.value)} 
+                    onKeyDown={(e) => e.key === 'Enter' && handleChatbotSend()} 
+                    placeholder="Consult JARVIS..." 
+                    disabled={isChatbotTyping}
+                    className="w-full pl-5 pr-14 py-4 bg-slate-50 border border-slate-100 rounded-2xl outline-none focus:bg-white transition-all text-sm font-medium disabled:opacity-50" 
+                  />
+                  <button 
+                    onClick={handleChatbotSend} 
+                    disabled={isChatbotTyping || !chatbotInput.trim()}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 w-10 h-10 bg-[#0E1C3B] text-white rounded-xl flex items-center justify-center disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    {isChatbotTyping ? <Loader2 size={18} className="animate-spin text-[#3B82F6]" /> : <Send size={18} className="text-[#3B82F6]" />}
+                  </button>
                 </div>
               </div>
             </div>
@@ -381,7 +436,7 @@ const App: React.FC = () => {
       ) : (
         <>
           {view === 'Dashboard' && <AgentPortal tickets={state.tickets} onOpenTicket={handleOpenTicket} />}
-          {view === 'Chat' && selectedTicket && <ChatInterface ticket={selectedTicket} onBack={() => setView('Dashboard')} portal="Agent" onSendMessage={(text) => sendMessage(selectedTicket.id, text, 'Agent')} />}
+          {view === 'Chat' && selectedTicket && <ChatInterface ticket={selectedTicket} onBack={() => setView('Dashboard')} portal="Agent" onSendMessage={(text) => sendMessage(selectedTicket.id, text, 'Agent')} onUpdateStatus={(status) => updateTicketStatus(selectedTicket.id, status)} />}
         </>
       )}
     </Layout>

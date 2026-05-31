@@ -208,3 +208,103 @@ export const generalAssistantChat = async (history: { role: string, text: string
     return "I am experiencing connectivity issues. Please try again later.";
   }
 };
+
+export const generalAssistantChatStream = async (
+  history: { role: string, text: string }[], 
+  query: string,
+  onChunk: (text: string) => void
+) => {
+  const ai = getAI();
+  const recentHistory = history.slice(-10);
+  
+  const contents = recentHistory.map(h => ({
+    parts: [{ text: h.text }],
+    role: h.role === 'user' ? 'user' : 'model'
+  }));
+  contents.push({ parts: [{ text: query }], role: 'user' });
+
+  try {
+    const result = await ai.models.generateContentStream({
+      model: 'gemini-3-flash-preview',
+      contents: contents,
+      config: { systemInstruction: JARVIS_CORE_PROMPT }
+    });
+
+    let fullText = '';
+    for await (const chunk of result) {
+      const text = chunk.text;
+      if (text) {
+        fullText += text;
+        onChunk(fullText);
+      }
+    }
+    return fullText;
+  } catch (e) {
+    console.error("Stream error:", e);
+    return "I am experiencing connectivity issues. Please try again later.";
+  }
+};
+
+export const ticketCopilotStream = async (
+  ticket: TicketData,
+  history: { role: string, text: string }[],
+  query: string,
+  onChunk: (text: string) => void
+) => {
+  const ai = getAI();
+  const context = storage.retrieveContext(ticket.description + " " + ticket.title);
+  
+  const systemPrompt = `
+    ${JARVIS_CORE_PROMPT}
+    
+    You are acting as a dedicated Co-Pilot for a support agent on a specific Ticket.
+    
+    TICKET CONTEXT:
+    ID: ${ticket.id}
+    Title: ${ticket.title}
+    Customer: ${ticket.customerName}
+    Description: ${ticket.description}
+    Status: ${ticket.status}
+    
+    TICKET HISTORY (Most recent last):
+    ${ticket.messages.map(m => `[${m.sender}]: ${m.text}`).join('\n')}
+    
+    RELEVANT KB ARTICLES (RAG):
+    ${JSON.stringify(context.articles)}
+    
+    YOUR TASK:
+    1. Answer agent questions about the ticket context.
+    2. Draft replies to the customer based on the agent's shorthand (e.g., Agent says "refuse politely", you draft the full text).
+    3. Analyze the Customer's "Responsiveness" (tone, urgency) if asked.
+    4. Keep responses concise and ready to use.
+  `;
+
+  const recentHistory = history.slice(-10);
+  
+  const contents = recentHistory.map(h => ({
+    parts: [{ text: h.text }],
+    role: h.role === 'user' ? 'user' : 'model'
+  }));
+  contents.push({ parts: [{ text: query }], role: 'user' });
+
+  try {
+    const result = await ai.models.generateContentStream({
+      model: 'gemini-3-flash-preview',
+      contents: contents,
+      config: { systemInstruction: systemPrompt }
+    });
+
+    let fullText = '';
+    for await (const chunk of result) {
+      const text = chunk.text;
+      if (text) {
+        fullText += text;
+        onChunk(fullText);
+      }
+    }
+    return fullText;
+  } catch (e) {
+    console.error("Copilot stream error:", e);
+    return "JARVIS is offline. Please check connection.";
+  }
+};
